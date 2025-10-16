@@ -1,0 +1,95 @@
+# Defines the multi-container application services, networks, and volumes.
+services:
+  # The Flask Application Service
+  web:
+    build:
+      # --- FIX: Point the build context to the project root ---
+      context: ..
+      # The path to the Dockerfile is now relative to the project root
+      dockerfile: docker-compose/build/PYTHON_DOCKERFILE
+      args:
+        # Pass proxy settings from .env file to the build process
+        - HTTP_PROXY=${HTTP_PROXY}
+        - HTTPS_PROXY=${HTTPS_PROXY}
+        - NO_PROXY=${NO_PROXY}
+    container_name: ${COMPOSE_PROJECT_NAME}-web
+    restart: always
+    # Load environment variables from the .env file located in the parent directory
+    env_file:
+      - ../.env
+    environment:
+      # Explicitly pass MongoDB connection details
+      - MONGO_HOST=${MONGO_HOST}
+      - MONGO_PORT=${MONGO_PORT}
+      - MONGO_DATABASE=${MONGO_DATABASE}
+      - MONGO_USER=${MONGO_USER}
+      - MONGO_PASSWORD=${MONGO_PASSWORD}
+    volumes:
+      # Mount the entire app directory for development hot-reload
+      - ../app:/app/app
+    command: gunicorn --bind 0.0.0.0:5000 --workers 4 --timeout 120 --reload app.main:app
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+      - traefikproxy # Connect to the external Traefik network
+    labels:
+      # --- TRAEFIK LABELS START ---
+      - "traefik.enable=true"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=Host(`devapp.bpkornyekitvsz.birosagiad.hu`)"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls=true"
+      - "traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=5000"
+      # --- TRAEFIK LABELS END ---
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  db:
+    image: mongo:8.0.14-noble
+    container_name: ${COMPOSE_PROJECT_NAME}-db
+    restart: always
+    environment:
+      # MongoDB root credentials
+      - MONGO_INITDB_ROOT_USERNAME=root
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}
+      # Create initial database
+      - MONGO_INITDB_DATABASE=${MONGO_DATABASE}
+      # Application user credentials for init script
+      - MONGO_USER=${MONGO_USER}
+      - MONGO_PASSWORD=${MONGO_PASSWORD}
+    volumes:
+      - mongo-data:/data/db
+      - mongo-config:/data/configdb
+      # Optional: Add init script to create user
+      - ../docker-compose/mongo-init:/docker-entrypoint-initdb.d
+    networks:
+      - app-network
+    ports:
+      # Only expose for development - remove in production
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+# Define the networks used by the services
+networks:
+  app-network:
+    driver: bridge
+  traefikproxy:
+    name: traefikproxy
+    external: true
+
+# Define the volume for persistent database storage
+volumes:
+  mongo-data:
+    driver: local
+  mongo-config:
+    driver: local
